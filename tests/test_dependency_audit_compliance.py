@@ -32,6 +32,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 ROOT = Path(__file__).resolve().parent.parent
 REQUIREMENTS = ROOT / "scripts" / "pip-audit-requirements.txt"
 DEPENDENCY_AUDIT_WORKFLOW = ROOT / ".github" / "workflows" / "dependency-audit.yml"
@@ -198,6 +200,63 @@ def test_predicate_accepts_the_real_file():
     # Sanity anchor: the shipped file must be accepted, so the teeth above are
     # exercising genuinely-bad input rather than a perpetually-broken guard.
     assert requirements_violations(_requirements_text()) == []
+
+
+# --- known-vulnerable pin floor (issue #270) ----------------------------------
+#
+# OpenSSF Scorecard's Vulnerabilities check scans every manifest in the repo via
+# OSV, including this audit-tooling lockfile. `filelock<4.3.0` (a transitive
+# dependency of pip-audit via cachecontrol) carries 30 OSV advisories, all fixed
+# in 4.3.0 — they alone dropped the check to 0/10. Floor the pin so a
+# regeneration that resolves an older filelock is caught offline.
+_MIN_SAFE_VERSIONS: dict[str, Version] = {"filelock": Version("4.3.0")}
+
+
+def vulnerable_pin_violations(text: str) -> list[str]:
+    """Return a violation for each pin below its known minimum safe version.
+
+    Uses ``packaging.version.Version`` so PEP 440 ordering applies: ``4.3``
+    equals ``4.3.0``, while ``4.3.0rc1``/``4.3.0.dev1`` precede it.
+    """
+    violations: list[str] = []
+    for raw in text.splitlines():
+        m = _PIN_LINE.match(raw.strip())
+        if not m:
+            continue
+        name = re.sub(r"[-_.]+", "-", m.group("name")).lower()
+        floor = _MIN_SAFE_VERSIONS.get(name)
+        if floor is None:
+            continue
+        try:
+            pinned = Version(m.group("version"))
+        except InvalidVersion:
+            violations.append(f"{name}=={m.group('version')} is not a valid version")
+            continue
+        if pinned < floor:
+            violations.append(
+                f"{name}=={m.group('version')} is below the minimum safe version "
+                f"{floor}"
+            )
+    return violations
+
+
+def test_pip_audit_requirements_has_no_known_vulnerable_pins():
+    violations = vulnerable_pin_violations(_requirements_text())
+    assert not violations, (
+        f"scripts/pip-audit-requirements.txt pins known-vulnerable versions: "
+        f"{violations} — bump them and regenerate the hashes (issue #270)"
+    )
+
+
+def test_vulnerable_pin_predicate_flags_old_filelock():
+    text = "filelock==4.2.1 \\\n    --hash=sha256:" + "e" * 64 + "\n"
+    assert vulnerable_pin_violations(text) == [
+        "filelock==4.2.1 is below the minimum safe version 4.3.0"
+    ]
+
+
+def test_vulnerable_pin_predicate_accepts_fixed_filelock():
+    assert vulnerable_pin_violations("filelock==4.3.0\nfilelock==4.10.1\n") == []
 
 
 # --- dependency-audit stub `on:` surface guard --------------------------------
@@ -557,3 +616,16 @@ def test_on_trigger_parser_flags_non_mapping_bare_trigger_value():
     )
     assert _on_triggers(flow_list) != _CANONICAL_ON
     assert _on_triggers(flow_list)["merge_group"] is not None
+
+
+def test_vulnerable_pin_predicate_pads_short_versions():
+    text = "filelock==4.3 \\\n    --hash=sha256:" + "e" * 64 + "\n"
+    assert vulnerable_pin_violations(text) == []
+
+
+def test_vulnerable_pin_predicate_flags_prerelease_of_floor():
+    for v in ("4.3.0rc1", "4.3.0.dev1"):
+        text = f"filelock=={v} \\\n    --hash=sha256:" + "e" * 64 + "\n"
+        assert vulnerable_pin_violations(text) == [
+            f"filelock=={v} is below the minimum safe version 4.3.0"
+        ]
