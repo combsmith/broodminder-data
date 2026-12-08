@@ -200,6 +200,58 @@ def test_predicate_accepts_the_real_file():
     assert requirements_violations(_requirements_text()) == []
 
 
+# --- known-vulnerable pin floor (issue #270) ----------------------------------
+#
+# OpenSSF Scorecard's Vulnerabilities check scans every manifest in the repo via
+# OSV, including this audit-tooling lockfile. `filelock<4.3.0` (a transitive
+# dependency of pip-audit via cachecontrol) carries 30 OSV advisories, all fixed
+# in 4.3.0 — they alone dropped the check to 0/10. Floor the pin so a
+# regeneration that resolves an older filelock is caught offline.
+_MIN_SAFE_VERSIONS: dict[str, tuple[int, ...]] = {"filelock": (4, 3, 0)}
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """Parse the leading numeric release segment (``4.3.3`` -> ``(4, 3, 3)``)."""
+    m = re.match(r"\d+(?:\.\d+)*", version)
+    return tuple(int(p) for p in m.group(0).split(".")) if m else ()
+
+
+def vulnerable_pin_violations(text: str) -> list[str]:
+    """Return a violation for each pin below its known minimum safe version."""
+    violations: list[str] = []
+    for raw in text.splitlines():
+        m = _PIN_LINE.match(raw.strip())
+        if not m:
+            continue
+        name = re.sub(r"[-_.]+", "-", m.group("name")).lower()
+        floor = _MIN_SAFE_VERSIONS.get(name)
+        if floor and _version_tuple(m.group("version")) < floor:
+            violations.append(
+                f"{name}=={m.group('version')} is below the minimum safe version "
+                f"{'.'.join(map(str, floor))}"
+            )
+    return violations
+
+
+def test_pip_audit_requirements_has_no_known_vulnerable_pins():
+    violations = vulnerable_pin_violations(_requirements_text())
+    assert not violations, (
+        f"scripts/pip-audit-requirements.txt pins known-vulnerable versions: "
+        f"{violations} — bump them and regenerate the hashes (issue #270)"
+    )
+
+
+def test_vulnerable_pin_predicate_flags_old_filelock():
+    text = "filelock==4.2.1 \\\n    --hash=sha256:" + "e" * 64 + "\n"
+    assert vulnerable_pin_violations(text) == [
+        "filelock==4.2.1 is below the minimum safe version 4.3.0"
+    ]
+
+
+def test_vulnerable_pin_predicate_accepts_fixed_filelock():
+    assert vulnerable_pin_violations("filelock==4.3.0\nfilelock==4.10.1\n") == []
+
+
 # --- dependency-audit stub `on:` surface guard --------------------------------
 
 
