@@ -225,7 +225,9 @@ def vulnerable_pin_violations(text: str) -> list[str]:
             continue
         name = re.sub(r"[-_.]+", "-", m.group("name")).lower()
         floor = _MIN_SAFE_VERSIONS.get(name)
-        if floor and _version_tuple(m.group("version")) < floor:
+        v_tuple = _version_tuple(m.group("version"))
+        # Pad so that e.g. 4.3 compares equal to 4.3.0, not below it.
+        if floor and v_tuple + (0,) * (len(floor) - len(v_tuple)) < floor:
             violations.append(
                 f"{name}=={m.group('version')} is below the minimum safe version "
                 f"{'.'.join(map(str, floor))}"
@@ -609,3 +611,8 @@ def test_on_trigger_parser_flags_non_mapping_bare_trigger_value():
     )
     assert _on_triggers(flow_list) != _CANONICAL_ON
     assert _on_triggers(flow_list)["merge_group"] is not None
+
+
+def test_vulnerable_pin_predicate_pads_short_versions():
+    text = "filelock==4.3 \\\n    --hash=sha256:" + "e" * 64 + "\n"
+    assert vulnerable_pin_violations(text) == []
