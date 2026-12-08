@@ -32,6 +32,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 ROOT = Path(__file__).resolve().parent.parent
 REQUIREMENTS = ROOT / "scripts" / "pip-audit-requirements.txt"
 DEPENDENCY_AUDIT_WORKFLOW = ROOT / ".github" / "workflows" / "dependency-audit.yml"
@@ -207,17 +209,15 @@ def test_predicate_accepts_the_real_file():
 # dependency of pip-audit via cachecontrol) carries 30 OSV advisories, all fixed
 # in 4.3.0 — they alone dropped the check to 0/10. Floor the pin so a
 # regeneration that resolves an older filelock is caught offline.
-_MIN_SAFE_VERSIONS: dict[str, tuple[int, ...]] = {"filelock": (4, 3, 0)}
-
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    """Parse the leading numeric release segment (``4.3.3`` -> ``(4, 3, 3)``)."""
-    m = re.match(r"\d+(?:\.\d+)*", version)
-    return tuple(int(p) for p in m.group(0).split(".")) if m else ()
+_MIN_SAFE_VERSIONS: dict[str, Version] = {"filelock": Version("4.3.0")}
 
 
 def vulnerable_pin_violations(text: str) -> list[str]:
-    """Return a violation for each pin below its known minimum safe version."""
+    """Return a violation for each pin below its known minimum safe version.
+
+    Uses ``packaging.version.Version`` so PEP 440 ordering applies: ``4.3``
+    equals ``4.3.0``, while ``4.3.0rc1``/``4.3.0.dev1`` precede it.
+    """
     violations: list[str] = []
     for raw in text.splitlines():
         m = _PIN_LINE.match(raw.strip())
@@ -225,12 +225,17 @@ def vulnerable_pin_violations(text: str) -> list[str]:
             continue
         name = re.sub(r"[-_.]+", "-", m.group("name")).lower()
         floor = _MIN_SAFE_VERSIONS.get(name)
-        v_tuple = _version_tuple(m.group("version"))
-        # Pad so that e.g. 4.3 compares equal to 4.3.0, not below it.
-        if floor and v_tuple + (0,) * (len(floor) - len(v_tuple)) < floor:
+        if floor is None:
+            continue
+        try:
+            pinned = Version(m.group("version"))
+        except InvalidVersion:
+            violations.append(f"{name}=={m.group('version')} is not a valid version")
+            continue
+        if pinned < floor:
             violations.append(
                 f"{name}=={m.group('version')} is below the minimum safe version "
-                f"{'.'.join(map(str, floor))}"
+                f"{floor}"
             )
     return violations
 
@@ -616,3 +621,11 @@ def test_on_trigger_parser_flags_non_mapping_bare_trigger_value():
 def test_vulnerable_pin_predicate_pads_short_versions():
     text = "filelock==4.3 \\\n    --hash=sha256:" + "e" * 64 + "\n"
     assert vulnerable_pin_violations(text) == []
+
+
+def test_vulnerable_pin_predicate_flags_prerelease_of_floor():
+    for v in ("4.3.0rc1", "4.3.0.dev1"):
+        text = f"filelock=={v} \\\n    --hash=sha256:" + "e" * 64 + "\n"
+        assert vulnerable_pin_violations(text) == [
+            f"filelock=={v} is below the minimum safe version 4.3.0"
+        ]
