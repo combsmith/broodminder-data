@@ -79,11 +79,11 @@ def open_binary(path: Path | str) -> BinaryIO:
     if not path.is_file():
         raise FileNotFoundError(f"{path}: not a regular file")
     if input_path.name.lower().endswith(".gz"):
-        return gzip.open(path, "rb")  # type: ignore[return-value]  # NOSONAR(python:S8707) operator-supplied local path; realpath verified as regular file above
-    # Path-injection suppression (S8707): path is operator-supplied local config
+        return gzip.open(path, "rb")  # type: ignore[return-value]  # NOSONAR(python:S2083) operator-supplied local path; realpath verified as regular file above
+    # Path-injection suppression (S2083): path is operator-supplied local config
     # (CLI --data / data dir), not model or network input; the realpath is
     # verified to be a regular file above. No fixed base dir exists to confine to.
-    return open(path, "rb")  # NOSONAR(python:S8707) operator-supplied local path; realpath verified as regular file above
+    return open(path, "rb")  # NOSONAR(python:S2083) operator-supplied local path; realpath verified as regular file above
 
 
 def iter_bounded_lines(fh: BinaryIO, source: Path | str, limit: int | None = None) -> Iterator[str]:
