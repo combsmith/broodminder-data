@@ -79,7 +79,7 @@ def open_binary(path: Path | str) -> BinaryIO:
     if not path.is_file():
         raise FileNotFoundError(f"{path}: not a regular file")
     if input_path.name.lower().endswith(".gz"):
-        return gzip.open(path, "rb")  # NOSONAR(S2083) operator-supplied local path; realpath verified as regular file above  # type: ignore[return-value]
+        return gzip.open(path, "rb")  # type: ignore[return-value]  # NOSONAR(S2083) operator-supplied local path; realpath verified as regular file above
     # Path-injection suppression (S2083): path is operator-supplied local config
     # (CLI --data / data dir), not model or network input; the realpath is
     # verified to be a regular file above. No fixed base dir exists to confine to.
