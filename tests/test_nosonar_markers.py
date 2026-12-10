@@ -24,14 +24,18 @@ RULE_ID = re.compile(r"^[A-Za-z0-9]+$")
 def _tracked_python_files() -> list[Path]:
     try:
         out = subprocess.run(
-            ["git", "ls-files", "*.py", "*.pyi"],
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.py", "*.pyi"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return sorted(p for p in REPO_ROOT.rglob("*.py") if ".venv" not in p.parts)
+        return sorted(
+            p
+            for p in REPO_ROOT.rglob("*")
+            if p.suffix in (".py", ".pyi") and ".venv" not in p.parts
+        )
     return [REPO_ROOT / line for line in out.splitlines() if line]
 
 
@@ -42,7 +46,7 @@ def _marker_problem(comment: str) -> str | None:
     match = VALID_MARKER.match(comment)
     if not match:
         return f"{KEYWORD} must open the comment as {KEYWORD}(S1234) <reason>"
-    keys = [k.strip() for k in match.group("keys").split(",")]
+    keys = match.group("keys").split(",")
     if not keys or any(not RULE_ID.match(k) for k in keys):
         return f"rule keys must be bare IDs, e.g. {KEYWORD}(S1234)"
     reason = match.group("reason")
@@ -69,7 +73,8 @@ def _offenders(path: Path) -> list[str]:
     ("comment", "valid"),
     [
         (f"# {KEYWORD}(S2083) operator-supplied local path", True),
-        (f"# {KEYWORD}(S2083, S4721) two rules, one reason", True),
+        (f"# {KEYWORD}(S2083,S4721) two rules, one reason", True),
+        (f"# {KEYWORD}(S2083, S4721) space after comma", False),
         (f"# {KEYWORD}", False),
         (f"# {KEYWORD}: prose explanation", False),
         (f"# {KEYWORD}(S2083)", False),
@@ -88,7 +93,7 @@ def test_python_markers_follow_suppression_policy():
 
 def test_safe_io_open_marker_names_path_injection_rule():
     source = (REPO_ROOT / "bm" / "safe_io.py").read_text(encoding="utf-8")
-    assert re.search(r'return open\(path, "rb"\)\s+# ' + KEYWORD + r"\(S2083\) \S", source)
+    assert re.search(r"# " + KEYWORD + r'\(S2083\) \S[^\n]*\n\s*return open\(path, "rb"\)', source)
 
 
 def test_no_deprecated_issue_ignore_keys():
