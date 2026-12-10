@@ -25,7 +25,7 @@ def _tracked_python_files() -> list[Path]:
     try:
         # NOSONAR(S4721) git command is literal, not user-supplied
         out = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
@@ -33,7 +33,7 @@ def _tracked_python_files() -> list[Path]:
         ).stdout
         return sorted(
             REPO_ROOT / line
-            for line in out.splitlines()
+            for line in out.split('\0')
             if line and (line.endswith(".py") or line.endswith(".pyi"))
         )
     except (OSError, subprocess.CalledProcessError):
@@ -61,6 +61,8 @@ def _marker_problem(comment: str) -> str | None:
 
 
 def _offenders(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
     source = path.read_text(encoding="utf-8")
     if KEYWORD not in source:
         return []
@@ -98,7 +100,7 @@ def test_python_markers_follow_suppression_policy():
 
 def test_safe_io_open_marker_names_path_injection_rule():
     source = (REPO_ROOT / "bm" / "safe_io.py").read_text(encoding="utf-8")
-    assert re.search(r"# " + KEYWORD + r'\(S2083\) \S[^\n]*\n\s*return open\(path, "rb"\)', source)
+    assert re.search(r'return open\(path, "rb"\)\s*# ' + KEYWORD + r'\(S2083\) \S[^\n]*', source)
 
 
 def test_no_deprecated_issue_ignore_keys():
