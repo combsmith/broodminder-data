@@ -25,19 +25,23 @@ def _tracked_python_files() -> list[Path]:
     try:
         # NOSONAR(S4721) git command is literal, not user-supplied
         out = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.py", "*.pyi"],
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
             check=True,
         ).stdout
+        return sorted(
+            REPO_ROOT / line
+            for line in out.splitlines()
+            if line and (line.endswith(".py") or line.endswith(".pyi"))
+        )
     except (OSError, subprocess.CalledProcessError):
         return sorted(
             p
             for p in REPO_ROOT.rglob("*")
             if p.suffix in (".py", ".pyi") and ".venv" not in p.parts
         )
-    return [REPO_ROOT / line for line in out.splitlines() if line]
 
 
 def _marker_problem(comment: str) -> str | None:
