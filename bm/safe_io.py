@@ -83,7 +83,8 @@ def open_binary(path: Path | str) -> BinaryIO:
     # The path is operator-supplied local config (CLI --data / data dir), not
     # model or network input; the realpath is verified to be a regular file
     # above. No fixed base dir exists to confine to.
-    return open(path, "rb")  # NOSONAR(S2083) operator-supplied local path, realpath checked above
+    # NOSONAR(S2083) operator-supplied local path, realpath checked above
+    return open(path, "rb")
 
 
 def iter_bounded_lines(fh: BinaryIO, source: Path | str, limit: int | None = None) -> Iterator[str]:
