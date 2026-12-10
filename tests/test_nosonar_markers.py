@@ -23,8 +23,7 @@ RULE_ID = re.compile(r"^[A-Za-z0-9]+$")
 
 def _tracked_python_files() -> list[Path]:
     try:
-        # NOSONAR(S4721) git command is literal, not user-supplied
-        out = subprocess.run(
+        out = subprocess.run(  # NOSONAR(S4721) git command is literal, not user-supplied
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             cwd=REPO_ROOT,
             capture_output=True,
