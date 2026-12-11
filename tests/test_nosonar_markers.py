@@ -99,7 +99,7 @@ def test_python_markers_follow_suppression_policy():
 
 def test_safe_io_open_marker_names_path_injection_rule():
     source = (REPO_ROOT / "bm" / "safe_io.py").read_text(encoding="utf-8")
-    assert re.search(r'return open\(path, "rb"\)[ \t]*# ' + KEYWORD + r'\(S2083\) \S[^\n]*', source)
+    assert re.search(r'return open\(path, "rb"\)[ \t]*# ' + KEYWORD + r'\(S2083,S8707\) \S[^\n]*', source)
 
 
 def test_no_deprecated_issue_ignore_keys():
