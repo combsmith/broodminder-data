@@ -8,6 +8,7 @@ as ``python:S2083``, so a malformed marker silently suppresses nothing.
 """
 
 import io
+import os
 import re
 import subprocess
 import tokenize
@@ -21,11 +22,21 @@ VALID_MARKER = re.compile(r"^#\s*" + KEYWORD + r"\((?P<keys>[^)]*)\)(?P<reason>.
 RULE_ID = re.compile(r"^[A-Za-z0-9]+$")
 
 
+def _clean_git_env() -> dict[str, str]:
+    """Environment without inherited Git repository-location overrides."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE"}
+    }
+
+
 def _tracked_python_files() -> list[Path]:
     try:
         out = subprocess.run(  # NOSONAR(S4721) git command is literal, not user-supplied
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             cwd=REPO_ROOT,
+            env=_clean_git_env(),
             capture_output=True,
             text=True,
             check=True,
