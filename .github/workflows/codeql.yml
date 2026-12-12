@@ -26,6 +26,15 @@
 #     central repo.
 # ─────────────────────────────────────────────────────────────────────────────
 #
+# EXTENDED-COVERAGE PILOT (broodminder-data #272, combsmith/.github#1690):
+#   This repo pilots the org reusable — CodeQL `security-extended` for
+#   `actions` and `python`, plus the narrowed org-pin exception (a model pack)
+#   that suppresses `actions/unpinned-tag` only for combsmith/* channel-tag
+#   refs (third-party tag pins are still reported). It ships in codeql/v1.1.0,
+#   which is on `codeql/v1-next` only, so this stub pins `@codeql/v1-next`
+#   although the repo is in the stable ring. It returns to `@codeql/v1-stable` when the
+#   standard is promoted (combsmith/.github#1690).
+#
 # CodeQL — thin caller for the org-level reusable (#1696).
 # To adopt: be listed in scripts/lib/codeql-advanced.sh, disable default setup,
 # then copy this file to .github/workflows/codeql.yml in your repo.
@@ -53,4 +62,4 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: combsmith/.github/.github/workflows/codeql-reusable.yml@codeql/v1-stable  # NOSONAR(githubactions:S7637) first-party channel ref
+    uses: combsmith/.github/.github/workflows/codeql-reusable.yml@codeql/v1-next  # NOSONAR(githubactions:S7637) first-party channel ref
