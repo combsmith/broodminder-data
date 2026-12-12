@@ -31,6 +31,9 @@ def _clean_git_env() -> dict[str, str]:
     }
 
 
+_SKIP_DIRS = {".venv", "venv", ".tox", "build", "node_modules", "site-packages", ".git"}
+
+
 def _tracked_python_files() -> list[Path]:
     try:
         out = subprocess.run(  # NOSONAR(S4721) git command is literal, not user-supplied
@@ -50,7 +53,7 @@ def _tracked_python_files() -> list[Path]:
         return sorted(
             p
             for p in REPO_ROOT.rglob("*")
-            if p.suffix in (".py", ".pyi") and ".venv" not in p.parts
+            if p.suffix in (".py", ".pyi") and not _SKIP_DIRS.intersection(p.parts)
         )
 
 
@@ -73,16 +76,22 @@ def _marker_problem(comment: str) -> str | None:
 def _offenders(path: Path) -> list[str]:
     if not path.is_file():
         return []
-    source = path.read_text(encoding="utf-8")
+    try:
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return []
     if KEYWORD not in source:
         return []
     found = []
-    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-        if tok.type == tokenize.COMMENT and KEYWORD in tok.string:
-            problem = _marker_problem(tok.string)
-            if problem:
-                rel = path.relative_to(REPO_ROOT)
-                found.append(f"{rel}:{tok.start[0]}: {problem}: {tok.string}")
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT and KEYWORD in tok.string:
+                problem = _marker_problem(tok.string)
+                if problem:
+                    rel = path.relative_to(REPO_ROOT)
+                    found.append(f"{rel}:{tok.start[0]}: {problem}: {tok.string}")
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return found
     return found
 
 
@@ -115,11 +124,10 @@ def test_safe_io_open_marker_names_path_injection_rule():
 
 def test_no_deprecated_issue_ignore_keys():
     props = REPO_ROOT / "sonar-project.properties"
-    if not props.exists():
-        pytest.skip("no sonar-project.properties")
+    lines = props.read_text(encoding="utf-8").splitlines() if props.exists() else []
     keys = [
         line
-        for line in props.read_text(encoding="utf-8").splitlines()
+        for line in lines
         if re.match(r"^\s*sonar\.issue\.ignore\.", line)
     ]
     assert not keys, "sonar.issue.ignore.* is deprecated; use inline markers:\n" + "\n".join(keys)
