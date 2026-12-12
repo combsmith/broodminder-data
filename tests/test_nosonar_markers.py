@@ -53,7 +53,7 @@ def _tracked_python_files() -> list[Path]:
         return sorted(
             p
             for p in REPO_ROOT.rglob("*")
-            if p.suffix in (".py", ".pyi") and not _SKIP_DIRS.intersection(p.parts)
+            if p.suffix in (".py", ".pyi") and not _SKIP_DIRS.intersection(p.relative_to(REPO_ROOT).parts[:-1])
         )
 
 
@@ -77,9 +77,10 @@ def _offenders(path: Path) -> list[str]:
     if not path.is_file():
         return []
     try:
-        source = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return []
+        with tokenize.open(path) as fh:  # honors PEP 263 encoding declarations
+            source = fh.read()
+    except (UnicodeDecodeError, SyntaxError) as exc:
+        return [f"{path.relative_to(REPO_ROOT)}: cannot decode source: {exc}"]
     if KEYWORD not in source:
         return []
     found = []
