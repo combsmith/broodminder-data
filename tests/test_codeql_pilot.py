@@ -46,18 +46,20 @@ def test_codeql_stub_pins_reusable_at_v1_next_channel():
 
 def test_codeql_stub_has_standard_triggers():
     code = "\n".join(_code_lines())
-    on_block = re.search(r"^on:\n((?:[ \t]+.*\n|\n)+)", code + "\n", re.MULTILINE)
+    on_block = re.search(r"^on:\s*(?:#.*)?\n((?:[ \t]+.*\n|\n)+)", code + "\n", re.MULTILINE)
     assert on_block, "codeql.yml must declare an `on:` block"
     body = on_block.group(1)
     assert re.search(r"^  push:\n\s+branches:\s*\[main\]", body, re.MULTILINE)
     assert re.search(r"^  pull_request:", body, re.MULTILINE)
+    # CodeQL feeds a required check: no paths filter may skip any PR.
+    assert not re.search(r"^\s+paths(-ignore)?:", body, re.MULTILINE)
     assert re.search(r"^  merge_group:", body, re.MULTILINE)
     assert re.search(r"^  schedule:\n\s+- cron:", body, re.MULTILINE)
 
 
 def test_codeql_stub_job_permissions_and_no_input_forward():
     code = "\n".join(_code_lines())
-    assert re.search(r"^permissions:\s*\{\}", code, re.MULTILINE)
+    assert re.search(r"^permissions:\s*\{\s*\}", code, re.MULTILINE)
     for perm in ("actions: read", "contents: read", "security-events: write"):
         assert re.search(rf"^\s+{re.escape(perm)}\s*$", code, re.MULTILINE), perm
     # The reusable declares `workflow_call: {}`; forwarding any input across
