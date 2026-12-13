@@ -50,12 +50,17 @@ def test_codeql_stub_has_standard_triggers():
     assert on_block, "codeql.yml must declare an `on:` block"
     body = on_block.group(1)
     assert re.search(r"^  push:\n\s+branches:\s*\[main\]", body, re.MULTILINE)
-    assert re.search(r"^  pull_request:", body, re.MULTILINE)
+    assert re.search(r"^  pull_request:\s*(?:#.*)?$", body, re.MULTILINE), (
+        "pull_request must be declared bare (no inline mapping)"
+    )
     # CodeQL feeds a required check: no paths filter may skip any PR, and pull_request
     # must have no sub-properties (types, paths, etc.). Verify by ensuring no indented
     # lines follow pull_request: until the next top-level trigger.
     assert not re.search(r"^  pull_request:(?:\s*#.*)?\n[ \t]{4,}", body, re.MULTILINE), (
-        "pull_request must not have sub-properties (paths, types, etc.)"
+        "pull_request must not have sub-properties immediately following (adjacent block-style)"
+    )
+    assert not re.search(r"^  pull_request:(?:\s*#.*)?\n\s*\n[ \t]{2,}\S", body, re.MULTILINE), (
+        "pull_request must not have sub-properties even when separated by a blank line"
     )
     assert not re.search(r"^\s+paths(-ignore)?:", body, re.MULTILINE)
     assert re.search(r"^  merge_group:", body, re.MULTILINE)
