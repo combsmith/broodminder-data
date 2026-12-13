@@ -51,7 +51,12 @@ def test_codeql_stub_has_standard_triggers():
     body = on_block.group(1)
     assert re.search(r"^  push:\n\s+branches:\s*\[main\]", body, re.MULTILINE)
     assert re.search(r"^  pull_request:", body, re.MULTILINE)
-    # CodeQL feeds a required check: no paths filter may skip any PR.
+    # CodeQL feeds a required check: no paths filter may skip any PR, and pull_request
+    # must have no sub-properties (types, paths, etc.). Verify by ensuring no indented
+    # lines follow pull_request: until the next top-level trigger.
+    assert not re.search(r"^  pull_request:(?:\s*#.*)?\n[ \t]{4,}", body, re.MULTILINE), (
+        "pull_request must not have sub-properties (paths, types, etc.)"
+    )
     assert not re.search(r"^\s+paths(-ignore)?:", body, re.MULTILINE)
     assert re.search(r"^  merge_group:", body, re.MULTILINE)
     assert re.search(r"^  schedule:\n\s+- cron:", body, re.MULTILINE)
