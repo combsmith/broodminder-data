@@ -59,7 +59,7 @@ def test_codeql_stub_has_standard_triggers():
     assert not re.search(r"^  pull_request:(?:\s*#.*)?\n[ \t]{4,}", body, re.MULTILINE), (
         "pull_request must not have sub-properties immediately following (adjacent block-style)"
     )
-    assert not re.search(r"^  pull_request:(?:\s*#.*)?\n\s*\n[ \t]{2,}\S", body, re.MULTILINE), (
+    assert not re.search(r"^  pull_request:(?:\s*#.*)?\n\s*\n[ \t]{4,}\S", body, re.MULTILINE), (
         "pull_request must not have sub-properties even when separated by a blank line"
     )
     assert not re.search(r"^\s+paths(-ignore)?:", body, re.MULTILINE)
