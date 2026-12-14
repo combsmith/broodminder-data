@@ -28,9 +28,10 @@
 #
 # EXTENDED-COVERAGE PILOT (broodminder-data #272, combsmith/.github#1690):
 #   This repo pilots the org reusable — CodeQL `security-extended` for
-#   `actions` and `python`, plus the narrowed org-pin exception (a model pack)
-#   that suppresses `actions/unpinned-tag` only for combsmith/* channel-tag
-#   refs (third-party tag pins are still reported). It ships in codeql/v1.1.0,
+#   `actions` and `python`, plus the org first-party exception (a model pack
+#   that adds the owner `combsmith` to the trusted-owner list), which exempts
+#   every `combsmith/*` `uses:` ref from `actions/unpinned-tag`, whatever its
+#   tag. Third-party tag pins are still reported. It ships in codeql/v1.1.0,
 #   which is on `codeql/v1-next` only, so this stub pins `@codeql/v1-next`
 #   although the repo is in the stable ring. It returns to `@codeql/v1-stable` when the
 #   standard is promoted (combsmith/.github#1690).
