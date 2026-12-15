@@ -11,4 +11,6 @@ Any language rules in `.github/instructions/*.instructions.md` apply automatical
 that match their `applyTo` glob.
 
 Do not add rules to this file. Put them in `AGENTS.md` or `docs/` so that every agent harness
-sees the same instructions.
+sees the same instructions. If you add a rule to `docs/`, also add a "read X before Y" pointer
+to it in `AGENTS.md`, so agents that only import `AGENTS.md` (`CLAUDE.md`, `GEMINI.md`) can
+find it.
