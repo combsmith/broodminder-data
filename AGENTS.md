@@ -54,6 +54,18 @@ broodminder-data/
 └── CHANGELOG.md              # Keep a Changelog release history
 ```
 
+Conventions: keep `bm/client.py` transport-clean and dependency-light so it stays
+easy to reuse. Scripts are entry points, not importable packages. Extracted data
+lives under git-ignored `data/` and must never be committed.
+
+### Tech Stack
+
+- **Runtime:** Python 3.10+ (CI runs 3.12)
+- **Framework:** none — plain CLI scripts plus a reusable HTTP client
+- **Testing:** pytest (live contract tests that auto-skip without an API key)
+- **Linting:** `python -m compileall` in CI; SonarCloud for quality gate
+- **Key libraries:** `httpx` (HTTP transport), `python-dotenv` (`.env` loading)
+
 ---
 
 ## 2. Local Development Commands
@@ -75,6 +87,8 @@ broodminder-data/
 
 ## 3. Required Environment Variables
 
+Set these in a git-ignored `.env` (loaded automatically via `python-dotenv`):
+
 - `BROODMINDER_API_KEY`: External User API key tied to your account (request from support@broodminder.com). Example: `a1b2c3d4e5f6...`. Live contract tests skip automatically when this is unset.
 - `BROODMINDER_BASE_URL`: API base URL. Optional; defaults to `https://external-api.mybroodminder.com`.
 
@@ -84,6 +98,7 @@ broodminder-data/
 
 - **NEVER commit secrets or live hive data.** `BROODMINDER_API_KEY` lives in `.env` and extracted data lives under `data/` — both are git-ignored.
 - **Synthetic Test Data:** Unit tests and offline fixtures must use synthetic or mock payloads. Never commit real API keys or identifiable hive coordinates into test fixtures, issues, or PRs.
+- Never paste an API key or raw hive data into an issue, PR, commit, or test fixture.
 
 ---
 
@@ -92,6 +107,8 @@ broodminder-data/
 - **TDD is Mandatory:** Write unit tests before implementing new client features, CLI commands, or MCP tools.
 - **Fast & Deterministic Unit Tests:** Offline tests (`test_offline.py`, `test_scripts_refactor.py`) must run without network dependencies and finish in seconds.
 - **Live Contract Tests:** `test_contract.py` pins live API contracts and auto-skips when `BROODMINDER_API_KEY` is not present, keeping CI runs green on PRs from contributors.
+- Runner: pytest (`testpaths = ["tests"]`, `addopts = "-v -ra"` in `pyproject.toml`)
+- No coverage threshold is enforced locally; SonarCloud tracks the quality gate.
 
 ---
 
@@ -101,3 +118,10 @@ broodminder-data/
 - **Pending Publisher Registration:** Before the initial release, a pending publisher must be configured at `https://pypi.org/manage/account/publishing/` for PyPI project `broodminder-data`, owner `combsmith`, repo `broodminder-data`, workflow `publish.yml`, environment `pypi`.
 - **Automated On-Merge Release:** When PRs bumping `version` in `pyproject.toml` are merged to `main`, `publish.yml` detects that git tag `v<version>` does not exist, builds and verifies distributions with `twine check --strict`, publishes tokenlessly to PyPI over OIDC, and automatically creates the git tag and GitHub Release with generated notes. Ordinary commits/merges without a version bump gracefully skip publishing.
 - **Dry-Run Safety:** Manual release dispatches via `.github/workflows/publish.yml` default to `dry_run: true` so packages can be built, inspected, and validated with `twine check` before releasing.
+
+---
+
+## 7. Repo-Specific Overrides
+
+None. This repo follows the org-level standards; deviations, if any, are recorded
+in `AGENTS.md`.
