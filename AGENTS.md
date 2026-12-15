@@ -54,6 +54,9 @@ broodminder-data/
 └── CHANGELOG.md              # Keep a Changelog release history
 ```
 
+If you add a rule to `docs/`, also add a "read X before Y" pointer to it in this file, so agents
+that only import `AGENTS.md` (`CLAUDE.md`, `GEMINI.md`) can find it.
+
 Conventions: keep `bm/client.py` transport-clean and dependency-light so it stays
 easy to reuse. Scripts are entry points, not importable packages. Extracted data
 lives under git-ignored `data/` and must never be committed.
