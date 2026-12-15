@@ -2,9 +2,8 @@
 
 `.github/workflows/codeql.yml` is a thin caller for the org reusable
 `combsmith/.github/.github/workflows/codeql-reusable.yml`. For the pilot it
-pins `@codeql/v1-next` (v1.1.0, the narrowed org-pin filter) rather than the
-stable-ring `@codeql/v1-stable` (v1.0.0). It goes back to `v1-stable` when the
-standard is promoted (combsmith/.github#1690).
+pins the stable-ring `@codeql/v1-stable`, promoted from the `v1-next` pilot
+channel (combsmith/.github#1690).
 
 These are text-based checks so they run without extra dependencies (CI only
 installs requirements.txt, which has no YAML parser).
@@ -29,15 +28,14 @@ def _code_lines() -> list[str]:
     return [ln for ln in _text().splitlines() if not ln.lstrip().startswith("#")]
 
 
-def test_codeql_stub_pins_reusable_at_v1_next_channel():
+def test_codeql_stub_pins_reusable_at_v1_stable_channel():
     uses = [ln for ln in _code_lines() if re.match(r"^\s*uses:", ln)]
     assert len(uses) == 1, "codeql.yml must have exactly one `uses:` (the reusable call)"
     m = re.match(r"^\s*uses:\s*(\S+)@(\S+)\s*(#.*)?$", uses[0])
     assert m, f"unparseable uses line: {uses[0]!r}"
     assert m.group(1) == REUSABLE
-    assert m.group(2) == "codeql/v1-next", (
-        "the #272 pilot must pin codeql/v1-next (v1.1.0); v1-stable lacks the "
-        "narrowed org-pin filter"
+    assert m.group(2) == "codeql/v1-stable", (
+        "the synced org-standard stub pins the promoted codeql/v1-stable channel"
     )
     assert m.group(3) and "NOSONAR(githubactions:S7637)" in m.group(3), (
         "keep the NOSONAR(githubactions:S7637) first-party channel-ref marker"
@@ -77,9 +75,8 @@ def test_codeql_stub_job_permissions_and_no_input_forward():
     assert not re.search(r"^\s+with:", code, re.MULTILINE)
 
 
-def test_codeql_stub_header_identifies_extended_pilot():
+def test_codeql_stub_header_identifies_synced_standard():
     header = "\n".join(ln for ln in _text().splitlines() if ln.lstrip().startswith("#"))
-    assert "pilot" in header.lower()
+    assert "SOURCE OF TRUTH: combsmith/.github/standards/workflows/codeql.yml" in header
     assert "security-extended" in header
-    assert "#272" in header
-    assert "codeql/v1-next" in header
+    assert "codeql/v1-next" not in header
