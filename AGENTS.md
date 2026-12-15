@@ -124,4 +124,4 @@ Set these in a git-ignored `.env` (loaded automatically via `python-dotenv`):
 ## 7. Repo-Specific Overrides
 
 None. This repo follows the org-level standards; deviations, if any, are recorded
-in `AGENTS.md`.
+in this file.
