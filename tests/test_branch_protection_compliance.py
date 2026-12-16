@@ -258,6 +258,7 @@ GITHUB_API_ATTEMPTS = 4
 GITHUB_API_BACKOFF_SECONDS = 2.0
 TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER_SECONDS = 60.0
+SECONDARY_LIMIT_MIN_SECONDS = 60.0
 
 
 def _is_rate_limited(resp) -> bool:
@@ -270,13 +271,36 @@ def _is_rate_limited(resp) -> bool:
     return "rate limit" in (getattr(resp, "text", "") or "").lower()
 
 
-def _retry_delay(resp, default: float) -> float:
-    """Honor a numeric ``Retry-After`` (capped) when present, else use ``default``."""
+def _retry_delay(resp, default: float, now: float | None = None) -> float | None:
+    """Return seconds to wait before retrying ``resp``, or None to stop retrying.
+
+    Precedence follows GitHub's rate-limit guidance: a numeric ``Retry-After`` (capped);
+    a primary-limit 403/429 (``x-ratelimit-remaining: 0``) waits until
+    ``x-ratelimit-reset`` and gives up (None) when that exceeds the CI budget; a
+    secondary-limit 403 without delay headers waits at least one minute. Anything
+    else (5xx) uses the short exponential ``default``.
+    """
+    import time
+
+    headers = resp.headers
     try:
-        wait = float(resp.headers.get("retry-after", ""))
+        wait = float(headers.get("retry-after", ""))
     except (TypeError, ValueError):
-        return default
-    return min(max(wait, default), MAX_RETRY_AFTER_SECONDS)
+        pass
+    else:
+        return min(max(wait, default), MAX_RETRY_AFTER_SECONDS)
+    if headers.get("x-ratelimit-remaining") == "0":
+        try:
+            reset = float(headers.get("x-ratelimit-reset", ""))
+        except (TypeError, ValueError):
+            return default
+        wait = reset - (time.time() if now is None else now)
+        if wait > MAX_RETRY_AFTER_SECONDS:
+            return None
+        return max(wait, default)
+    if resp.status_code == 403:
+        return max(default, SECONDARY_LIMIT_MIN_SECONDS)
+    return default
 
 
 def _github_get(url: str, headers: dict, *, params: dict | None = None, client=None, sleep=None):
@@ -304,6 +328,8 @@ def _github_get(url: str, headers: dict, *, params: dict | None = None, client=N
             if not transient or is_last:
                 return resp
             delay = _retry_delay(resp, delay)
+            if delay is None:
+                return resp
         sleep(delay)
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -935,16 +961,52 @@ def test_branch_protection_tier1_rules_live():
 
 
 def test_github_get_retries_rate_limited_403_and_honors_retry_after():
-    """A 403 carrying rate-limit signals is retried; Retry-After sets the delay."""
-    client, calls = _mock_client(
-        [(403, {"retry-after": "7"}), (403, {"x-ratelimit-remaining": "0"}), 200]
-    )
+    """A 403 carrying Retry-After is retried; Retry-After sets the delay."""
+    client, calls = _mock_client([(403, {"retry-after": "7"}), 200])
     delays: list[float] = []
     resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
     assert resp.status_code == 200
-    assert len(calls) == 3
-    assert delays[0] == 7.0
-    assert delays[1] == GITHUB_API_BACKOFF_SECONDS * 2
+    assert len(calls) == 2
+    assert delays == [7.0]
+
+
+def test_retry_delay_primary_limit_waits_until_reset():
+    """A primary-limit 403 without Retry-After waits until x-ratelimit-reset."""
+    resp = _FakeResp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030"})
+    assert _retry_delay(resp, 2.0, now=1000.0) == 30.0
+
+
+def test_retry_delay_primary_limit_beyond_budget_stops():
+    """A reset further away than the CI budget stops retrying instead of retrying early."""
+    resp = _FakeResp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9999"})
+    assert _retry_delay(resp, 2.0, now=1000.0) is None
+
+
+def test_retry_delay_secondary_limit_waits_at_least_one_minute():
+    """A secondary-limit 403 with no delay headers waits >= 60s; 5xx keeps short backoff."""
+    resp = _FakeResp(403, {}, text="You have exceeded a secondary rate limit")
+    assert _retry_delay(resp, 2.0) == SECONDARY_LIMIT_MIN_SECONDS
+    assert _retry_delay(_FakeResp(503, {}), 2.0) == 2.0
+
+
+def test_github_get_stops_when_primary_reset_beyond_budget():
+    """_github_get returns the 403 immediately when the reset is beyond the CI budget."""
+    import time
+
+    far = str(int(time.time()) + 3600)
+    client, calls = _mock_client([(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": far}), 200])
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 403
+    assert len(calls) == 1
+    assert delays == []
+
+
+class _FakeResp:
+    def __init__(self, status_code, headers, text=""):
+        self.status_code = status_code
+        self.headers = headers
+        self.text = text
 
 
 def test_github_get_caps_retry_after():
