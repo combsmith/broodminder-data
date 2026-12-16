@@ -788,6 +788,19 @@ def test_github_get_retries_rate_limit_429():
     assert len(calls) == 3
 
 
+def test_github_get_retries_429_and_honors_retry_after():
+    """A 429 rate limit with Retry-After header respects the server delay."""
+    client, calls = _mock_client(
+        [(429, {"retry-after": "5"}), 200]
+    )
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 200
+    assert len(calls) == 2
+    assert len(delays) == 1
+    assert delays[0] == 5.0
+
+
 def test_github_get_returns_final_5xx_after_exhausting_retries():
     """A persistent outage still surfaces (the caller fails strictly on it)."""
     client, calls = _mock_client([503] * GITHUB_API_ATTEMPTS)
