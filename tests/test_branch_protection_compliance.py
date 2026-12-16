@@ -257,6 +257,26 @@ def evaluate_scorecard_tier1_compliance(
 GITHUB_API_ATTEMPTS = 4
 GITHUB_API_BACKOFF_SECONDS = 2.0
 TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER_SECONDS = 60.0
+
+
+def _is_rate_limited(resp) -> bool:
+    """True for a 403 that GitHub uses to signal a primary/secondary rate limit."""
+    if resp.status_code != 403:
+        return False
+    headers = resp.headers
+    if headers.get("retry-after") or headers.get("x-ratelimit-remaining") == "0":
+        return True
+    return "rate limit" in (getattr(resp, "text", "") or "").lower()
+
+
+def _retry_delay(resp, default: float) -> float:
+    """Honor a numeric ``Retry-After`` (capped) when present, else use ``default``."""
+    try:
+        wait = float(resp.headers.get("retry-after", ""))
+    except (TypeError, ValueError):
+        return default
+    return min(max(wait, default), MAX_RETRY_AFTER_SECONDS)
 
 
 def _github_get(url: str, headers: dict, *, params: dict | None = None, client=None, sleep=None):
@@ -273,15 +293,18 @@ def _github_get(url: str, headers: dict, *, params: dict | None = None, client=N
     get = client.get if client is not None else httpx.get
     for attempt in range(1, GITHUB_API_ATTEMPTS + 1):
         is_last = attempt == GITHUB_API_ATTEMPTS
+        delay = GITHUB_API_BACKOFF_SECONDS * 2 ** (attempt - 1)
         try:
             resp = get(url, headers=headers, params=params, timeout=15)
         except httpx.TransportError:
             if is_last:
                 raise
         else:
-            if resp.status_code not in TRANSIENT_STATUS_CODES or is_last:
+            transient = resp.status_code in TRANSIENT_STATUS_CODES or _is_rate_limited(resp)
+            if not transient or is_last:
                 return resp
-        sleep(GITHUB_API_BACKOFF_SECONDS * 2 ** (attempt - 1))
+            delay = _retry_delay(resp, delay)
+        sleep(delay)
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -743,7 +766,8 @@ def _mock_client(responses: list) -> tuple:
         item = queue.pop(0)
         if isinstance(item, Exception):
             raise item
-        return httpx.Response(item, json={"status": item}, request=request)
+        status, hdrs = item if isinstance(item, tuple) else (item, None)
+        return httpx.Response(status, json={"status": status}, headers=hdrs, request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler)), calls
 
@@ -895,3 +919,24 @@ def test_branch_protection_tier1_rules_live():
         f"OpenSSF Scorecard Branch-Protection Tier 1 requirements (#29). "
         f"Missing required rules: {missing_rules}. Evaluated {len(candidate_details)} candidate(s)."
     )
+
+
+def test_github_get_retries_rate_limited_403_and_honors_retry_after():
+    """A 403 carrying rate-limit signals is retried; Retry-After sets the delay."""
+    client, calls = _mock_client(
+        [(403, {"retry-after": "7"}), (403, {"x-ratelimit-remaining": "0"}), 200]
+    )
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 200
+    assert len(calls) == 3
+    assert delays[0] == 7.0
+    assert delays[1] == GITHUB_API_BACKOFF_SECONDS * 2
+
+
+def test_github_get_caps_retry_after():
+    """An oversized Retry-After is capped so CI cannot stall indefinitely."""
+    client, _ = _mock_client([(429, {"retry-after": "99999"}), 200])
+    delays: list[float] = []
+    _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert delays == [MAX_RETRY_AFTER_SECONDS]
