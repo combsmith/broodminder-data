@@ -249,6 +249,91 @@ def evaluate_scorecard_tier1_compliance(
     return len(missing) == 0, missing
 
 
+# Transient GitHub API failures (5xx outages, 429 secondary rate limits, dropped
+# connections) are retried with backoff so a momentary upstream blip does not
+# fail CI (#286: a single HTTP 503 failed the whole run). Non-transient statuses
+# (401/403/404, ...) are returned immediately, and a persistent failure is still
+# surfaced to the caller, which asserts strictly on it.
+GITHUB_API_ATTEMPTS = 4
+GITHUB_API_BACKOFF_SECONDS = 2.0
+TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER_SECONDS = 60.0
+SECONDARY_LIMIT_MIN_SECONDS = 60.0
+
+
+def _is_rate_limited(resp) -> bool:
+    """True for a 403 that GitHub uses to signal a primary/secondary rate limit."""
+    if resp.status_code != 403:
+        return False
+    headers = resp.headers
+    if headers.get("retry-after") or headers.get("x-ratelimit-remaining") == "0":
+        return True
+    return "rate limit" in (getattr(resp, "text", "") or "").lower()
+
+
+def _retry_delay(resp, default: float, now: float | None = None) -> float | None:
+    """Return seconds to wait before retrying ``resp``, or None to stop retrying.
+
+    Precedence follows GitHub's rate-limit guidance: a numeric ``Retry-After`` (capped);
+    a primary-limit 403/429 (``x-ratelimit-remaining: 0``) waits until
+    ``x-ratelimit-reset`` and gives up (None) when that exceeds the CI budget; a
+    secondary-limit 403 without delay headers waits at least one minute. Anything
+    else (5xx) uses the short exponential ``default``.
+    """
+    import time
+
+    headers = resp.headers
+    try:
+        wait = float(headers.get("retry-after", ""))
+    except (TypeError, ValueError):
+        pass
+    else:
+        return min(max(wait, default), MAX_RETRY_AFTER_SECONDS)
+    if headers.get("x-ratelimit-remaining") == "0":
+        try:
+            reset = float(headers.get("x-ratelimit-reset", ""))
+        except (TypeError, ValueError):
+            return default
+        wait = reset - (time.time() if now is None else now)
+        if wait > MAX_RETRY_AFTER_SECONDS:
+            return None
+        return max(wait, default)
+    if resp.status_code == 403:
+        return max(default, SECONDARY_LIMIT_MIN_SECONDS)
+    return default
+
+
+def _github_get(url: str, headers: dict, *, params: dict | None = None, client=None, sleep=None):
+    """GET ``url`` with bounded retry on transient errors; return the final response.
+
+    ``client`` (an ``httpx.Client``) and ``sleep`` are injectable for offline tests.
+    Re-raises the last ``httpx.TransportError`` if every attempt fails to connect.
+    """
+    import time
+
+    import httpx
+
+    sleep = time.sleep if sleep is None else sleep
+    get = client.get if client is not None else httpx.get
+    for attempt in range(1, GITHUB_API_ATTEMPTS + 1):
+        is_last = attempt == GITHUB_API_ATTEMPTS
+        delay = GITHUB_API_BACKOFF_SECONDS * 2 ** (attempt - 1)
+        try:
+            resp = get(url, headers=headers, params=params, timeout=15)
+        except httpx.TransportError:
+            if is_last:
+                raise
+        else:
+            transient = resp.status_code in TRANSIENT_STATUS_CODES or _is_rate_limited(resp)
+            if not transient or is_last:
+                return resp
+            delay = _retry_delay(resp, delay)
+            if delay is None:
+                return resp
+        sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 # --- offline predicate tests (always run; give the guard teeth) --------------
 
 
@@ -692,6 +777,97 @@ def test_evaluate_scorecard_tier1_compliance_empty():
     assert missing == ["deletion", "non_fast_forward"]
 
 
+# --- transient-error retry for the live GitHub API calls (#286) ---------------
+
+
+def _mock_client(responses: list) -> tuple:
+    """Build an httpx client that replays ``responses`` (status ints or exceptions)."""
+    import httpx
+
+    calls: list[str] = []
+    queue = list(responses)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        status, hdrs = item if isinstance(item, tuple) else (item, None)
+        return httpx.Response(status, json={"status": status}, headers=hdrs, request=request)
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+def test_github_get_retries_transient_503_then_succeeds():
+    """A transient 503 (the #286 CI failure) is retried rather than failing the run."""
+    client, calls = _mock_client([503, 200])
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=lambda _s: None)
+    assert resp.status_code == 200
+    assert len(calls) == 2
+
+
+def test_github_get_retries_rate_limit_429():
+    """A secondary rate limit (429) is treated as transient."""
+    client, calls = _mock_client([429, 502, 200])
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=lambda _s: None)
+    assert resp.status_code == 200
+    assert len(calls) == 3
+
+
+def test_github_get_retries_429_and_honors_retry_after():
+    """A 429 rate limit with Retry-After header respects the server delay."""
+    client, calls = _mock_client(
+        [(429, {"retry-after": "5"}), 200]
+    )
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 200
+    assert len(calls) == 2
+    assert len(delays) == 1
+    assert delays[0] == 5.0
+
+
+def test_github_get_returns_final_5xx_after_exhausting_retries():
+    """A persistent outage still surfaces (the caller fails strictly on it)."""
+    client, calls = _mock_client([503] * GITHUB_API_ATTEMPTS)
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 503
+    assert len(calls) == GITHUB_API_ATTEMPTS
+    # Backoff between attempts only; no sleep after the final attempt.
+    assert len(delays) == GITHUB_API_ATTEMPTS - 1
+    assert delays == sorted(delays)
+
+
+def test_github_get_does_not_retry_non_transient_4xx():
+    """Auth/not-found errors are real failures and must not be masked by retries."""
+    for status in (401, 403, 404):
+        client, calls = _mock_client([status])
+        resp = _github_get("https://api.github.test/x", {}, client=client, sleep=lambda _s: None)
+        assert resp.status_code == status
+        assert len(calls) == 1
+
+
+def test_github_get_retries_transport_error_then_succeeds():
+    """A dropped connection/timeout is retried."""
+    import httpx
+
+    client, calls = _mock_client([httpx.ConnectError("boom"), 200])
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=lambda _s: None)
+    assert resp.status_code == 200
+    assert len(calls) == 2
+
+
+def test_github_get_reraises_persistent_transport_error():
+    """A transport error on every attempt propagates instead of being swallowed."""
+    import httpx
+
+    client, calls = _mock_client([httpx.ReadTimeout("slow")] * GITHUB_API_ATTEMPTS)
+    with pytest.raises(httpx.ReadTimeout):
+        _github_get("https://api.github.test/x", {}, client=client, sleep=lambda _s: None)
+    assert len(calls) == GITHUB_API_ATTEMPTS
+
+
 # --- live guard against the real ruleset (skips without a token) --------------
 
 
@@ -706,8 +882,6 @@ def test_branch_protection_tier1_rules_live():
     if not token:
         pytest.skip("no GH_TOKEN/GITHUB_TOKEN in env; live ruleset check skipped")
 
-    import httpx
-
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -715,11 +889,7 @@ def test_branch_protection_tier1_rules_live():
     }
 
     # Resolve repository default branch
-    repo_resp = httpx.get(
-        f"https://api.github.com/repos/{REPO_SLUG}",
-        headers=headers,
-        timeout=15,
-    )
+    repo_resp = _github_get(f"https://api.github.com/repos/{REPO_SLUG}", headers)
     assert repo_resp.status_code == 200, (
         f"GitHub API returned HTTP {repo_resp.status_code} fetching {REPO_SLUG} metadata"
     )
@@ -733,12 +903,7 @@ def test_branch_protection_tier1_rules_live():
     request_params: dict = {"per_page": 100}
 
     while next_url is not None:
-        listing = httpx.get(
-            next_url,
-            headers=headers,
-            params=request_params,
-            timeout=15,
-        )
+        listing = _github_get(next_url, headers, params=request_params)
         assert listing.status_code == 200, (
             f"GitHub API returned HTTP {listing.status_code} listing {REPO_SLUG} rulesets"
         )
@@ -774,11 +939,7 @@ def test_branch_protection_tier1_rules_live():
     for rs in matching_rulesets:
         rs_id = rs.get("id")
         assert rs_id is not None, f"candidate ruleset '{RULESET_NAME}' missing 'id' field"
-        detail = httpx.get(
-            f"https://api.github.com/repos/{REPO_SLUG}/rulesets/{rs_id}",
-            headers=headers,
-            timeout=15,
-        )
+        detail = _github_get(f"https://api.github.com/repos/{REPO_SLUG}/rulesets/{rs_id}", headers)
         assert detail.status_code == 200, (
             f"could not read `{RULESET_NAME}` ruleset detail for ID {rs_id} (HTTP {detail.status_code})"
         )
@@ -797,3 +958,60 @@ def test_branch_protection_tier1_rules_live():
         f"OpenSSF Scorecard Branch-Protection Tier 1 requirements (#29). "
         f"Missing required rules: {missing_rules}. Evaluated {len(candidate_details)} candidate(s)."
     )
+
+
+def test_github_get_retries_rate_limited_403_and_honors_retry_after():
+    """A 403 carrying Retry-After is retried; Retry-After sets the delay."""
+    client, calls = _mock_client([(403, {"retry-after": "7"}), 200])
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 200
+    assert len(calls) == 2
+    assert delays == [7.0]
+
+
+def test_retry_delay_primary_limit_waits_until_reset():
+    """A primary-limit 403 without Retry-After waits until x-ratelimit-reset."""
+    resp = _FakeResp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030"})
+    assert _retry_delay(resp, 2.0, now=1000.0) == 30.0
+
+
+def test_retry_delay_primary_limit_beyond_budget_stops():
+    """A reset further away than the CI budget stops retrying instead of retrying early."""
+    resp = _FakeResp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9999"})
+    assert _retry_delay(resp, 2.0, now=1000.0) is None
+
+
+def test_retry_delay_secondary_limit_waits_at_least_one_minute():
+    """A secondary-limit 403 with no delay headers waits >= 60s; 5xx keeps short backoff."""
+    resp = _FakeResp(403, {}, text="You have exceeded a secondary rate limit")
+    assert _retry_delay(resp, 2.0) == SECONDARY_LIMIT_MIN_SECONDS
+    assert _retry_delay(_FakeResp(503, {}), 2.0) == 2.0
+
+
+def test_github_get_stops_when_primary_reset_beyond_budget():
+    """_github_get returns the 403 immediately when the reset is beyond the CI budget."""
+    import time
+
+    far = str(int(time.time()) + 3600)
+    client, calls = _mock_client([(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": far}), 200])
+    delays: list[float] = []
+    resp = _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert resp.status_code == 403
+    assert len(calls) == 1
+    assert delays == []
+
+
+class _FakeResp:
+    def __init__(self, status_code, headers, text=""):
+        self.status_code = status_code
+        self.headers = headers
+        self.text = text
+
+
+def test_github_get_caps_retry_after():
+    """An oversized Retry-After is capped so CI cannot stall indefinitely."""
+    client, _ = _mock_client([(429, {"retry-after": "99999"}), 200])
+    delays: list[float] = []
+    _github_get("https://api.github.test/x", {}, client=client, sleep=delays.append)
+    assert delays == [MAX_RETRY_AFTER_SECONDS]
